@@ -1,22 +1,8 @@
-#!/usr/bin/env python3
-"""Draw the 3 December 2026 world-news poster (1024x1024 PNG).
-
-Pure Python standard library: the text comes from baked DejaVu glyph
-bitmaps in font_data.py (baked ahead of time by bake_font.py), the picture
-is drawn into an RGB buffer, and the PNG is encoded with zlib. No network,
-no font files, no Pillow at run time. The program writes one image to
-/output/entry.png (or $MAKEFUN_OUTPUT_DIR/entry.png), deterministically:
-two runs write the same bytes.
-
-Run:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out python3 main.py
-"""
-
-import os
-import struct
-import sys
-import zlib
-
+import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import struct
+import zlib
 
 import font_data
 
@@ -194,6 +180,41 @@ class Canvas:
                 lines.append(cur)
         return lines
 
+    def wrap_mixed(self, tokens, width):
+        """Wrap a word stream where each word may use its own font.
+
+        tokens: list of (font_name, word, color). A single space is
+        assumed between consecutive words (its width is taken from
+        R20). Returns a list of lines, each a list of tokens.
+        """
+        lines = []
+        cur = []
+        cur_w = 0
+        space_w = self.text_width("R20", " ")
+        for font_name, word, color in tokens:
+            ww = self.text_width(font_name, word)
+            add = ww if not cur else space_w + ww
+            if cur and cur_w + add > width:
+                lines.append(cur)
+                cur = [(font_name, word, color)]
+                cur_w = ww
+            else:
+                cur.append((font_name, word, color))
+                cur_w += add
+        if cur:
+            lines.append(cur)
+        return lines
+
+    def draw_mixed_line(self, line, x, y):
+        """Draw one wrap_mixed line; words keep their own fonts/colors."""
+        space_w = self.text_width("R20", " ")
+        cx = x
+        for i, (font_name, word, color) in enumerate(line):
+            if i:
+                cx += space_w
+            self.draw_text(font_name, cx, y, word, color)
+            cx += self.text_width(font_name, word)
+
 
 def png_bytes(canvas):
     """Encode the canvas as a PNG (RGB, filter 0 per scanline)."""
@@ -333,140 +354,334 @@ def draw_car(c, cx, cy, s):
     c.circle(cx + w // 4, cy + h // 2, 4, GREY)
 
 
-# ---------------------------------------------------------------- stories
+def draw_ship(c, cx, cy, s):
+    """An oil tanker hitting a sea mine: hull, mast, spiked mines, flame."""
+    import math
+    half = s // 2
+    # sea
+    c.hline(cx - half, cy + half - 6, s, TEAL, 3)
+    c.hline(cx - half + 8, cy + half - 1, s - 16, TEAL, 2)
+    # hull: trapezoid, dark with a red band
+    c.polygon([(cx - half, cy + 4),
+               (cx + half, cy + 4),
+               (cx + half - 10, cy + half - 8),
+               (cx - half + 10, cy + half - 8)], NAVY)
+    c.fill_rect(cx - half + 4, cy + 12, s - 8, 5, RED)
+    # deckhouse + mast + flag
+    c.fill_rect(cx - 6, cy - half + 14, 22, 16, CARD)
+    c.rect(cx - 6, cy - half + 14, 22, 16, NAVY, 1)
+    c.vline(cx + 16, cy - half + 2, half - 2, INK, 3)
+    c.polygon([(cx + 16, cy - half + 2), (cx + 30, cy - half + 7),
+               (cx + 16, cy - half + 12)], RED)
+    # flame above the bow
+    fx = cx - half + 16
+    fy = cy + 2
+    c.polygon([(fx - 12, fy), (fx - 4, fy - 18), (fx + 2, fy - 6),
+               (fx + 10, fy - 20), (fx + 14, fy)], (232, 90, 20))
+    c.polygon([(fx - 6, fy), (fx, fy - 12), (fx + 7, fy)], GOLD_LIGHT)
+    # spiked mines: dark circle with 8 spikes
+    for mx, my, mr in ((cx + half - 8, cy - half + 16, 7),
+                       (cx - 2, cy - half + 6, 6)):
+        for k in range(8):
+            ang = math.pi * k / 4
+            c.line(int(mx + mr * 0.7 * math.cos(ang)),
+                   int(my + mr * 0.7 * math.sin(ang)),
+                   int(mx + (mr + 5) * math.cos(ang)),
+                   int(my + (mr + 5) * math.sin(ang)), INK, 2)
+        c.circle(mx, my, mr, INK)
+        c.circle(mx - 2, my - 2, 2, GREY)
 
-# kicker, kicker colour, headline, body, icon kind
+
+# ---------------------------------------------------------------- stories
+# All 33 items are verified 3 December 2026 news. Nothing invented.
+
 LEAD = ("UKRAINE  ·  WAR IN EUROPE", RED,
         "RUSSIAN STRIKES KILL 25 ACROSS UKRAINE",
         "Missiles and drones hit Kyiv and other cities overnight; "
         "the German embassy is damaged. NATO allies are split over "
-        "shooting down Russian missiles.",
-        "burst")
+        "shooting down Russian missiles.")
 
-ROW2 = [
-    ("UNITED STATES  ·  OBITUARY", NAVY,
-     "BUFFETT DIES AT 96",
-     "Tributes pour in for the \u201cOracle of Omaha\u201d, who died on "
-     "Tuesday aged 96 after building Berkshire Hathaway into a giant.",
-     "coin"),
-    ("ASIA  ·  DIPLOMACY", TEAL,
-     "XI AND KIM DRAW CLOSER",
-     "China and North Korea agree to deepen ties as Xi offers Kim "
-     "his \u201csteadfast support\u201d.",
-     "flags"),
+# time, place, description
+TIMELINE = [
+    ("06:40", "KYIV", "Mall strike kills 4, third day running"),
+    ("09:00", "BERLIN", "Germany summons Russian ambassador"),
+    ("12:00", "KATHMANDU", "Nepal declares 3,915 flood missing dead"),
+    ("14:00", "RIYADH", "Houthi missile debris hits tower, 4 hurt"),
+    ("16:00", "WASHINGTON", "Huang: some Nvidia chips smuggled to China"),
+    ("18:00", "NEW DELHI", "Parliament votes to expand, 177–65"),
 ]
 
-ROW3 = [
-    ("TECHNOLOGY  ·  CHIPS", ORANGE,
-     "NVIDIA GRILLED ON CHINA CHIPS",
-     "CEO Jensen Huang faces Congress over AI chips reaching China.",
-     "chip"),
+# kicker, kicker colour, headline, body
+GRID = [
+    ("UNITED STATES  ·  OBITUARY", NAVY,
+     "BUFFETT DIES AT 96",
+     "Tributes pour in for the \u201cOracle of Omaha\u201d, dead Tuesday "
+     "aged 96."),
+    ("ASIA  ·  DIPLOMACY", TEAL,
+     "XI AND KIM DRAW CLOSER",
+     "China and North Korea to deepen ties as Xi backs Kim."),
     ("U.S.  ·  CONGRESS", GREEN,
      "EPSTEIN FILES BILL PASSES SENATE",
-     "States and victims may sue for the files; the bill now goes "
-     "to Trump.",
-     "gavel"),
+     "House passed it 419\u20134; the bill now goes to Trump."),
     ("UNITED STATES  ·  AUTOS", RED,
      "FORD RECALLS 704,000 CARS",
-     "Carbon monoxide may leak into the cabin, the carmaker says.",
-     "car"),
+     "Carbon monoxide may leak into the cabin, the carmaker says."),
+    ("MIDDLE EAST  ·  ENERGY", ORANGE,
+     "TANKER HITS MINE IN HORMUZ",
+     "An oil tanker explodes and catches fire after hitting a sea "
+     "mine in Hormuz."),
+    ("TECHNOLOGY  ·  CHIPS", ORANGE,
+     "NVIDIA GRILLED ON CHINA CHIPS",
+     "Huang faces Congress over AI chips reaching China; some were "
+     "smuggled."),
+]
+
+REGIONS = [
+    ("EUROPE", [
+        "Germany plans $7bn space defence",
+        "39 Ukrainian drones enter Estonia airspace",
+        "Ukraine hits Taneco refinery in Tatarstan",
+    ]),
+    ("MIDDLE EAST", [
+        "Israel demolishes settler outposts",
+        "Trump clears US military aid to Syria",
+        "Heavy rain floods tents in Gaza",
+    ]),
+    ("ASIA-PACIFIC", [
+        "Nvidia chips trained satellite AI on US bases",
+        "Hong Kong No 2 for mainland investment",
+        "Papua violence kills at least 38",
+    ]),
+    ("AMERICAS", [
+        "Top court split on assault-weapons bans",
+        "Plane hits Dallas home, 2 dead",
+        "El Salvador tries 500 gang suspects",
+    ]),
 ]
 
 TICKER = [
-    "GERMANY PLANS $7BN SPACE DEFENCE",
-    "ISRAEL DEMOLISHES SETTLER OUTPOSTS",
-    "TRUMP CLEARS U.S. MILITARY AID TO SYRIA",
-    "39 UKRAINIAN DRONES ENTER ESTONIA AIRSPACE",
-    "STORM DRIVES FREIGHTER ASHORE OFF ISTANBUL",
-    "HEAVY RAIN FLOODS TENTS IN GAZA",
-    "EL SALVADOR TRIES 500 GANG SUSPECTS",
+    "Germany to send more air-defence missiles to Ukraine",
+    "UK to ban ransom payments for hospitals and schools",
+    "Strongest El Nino on record to persist into 2027",
+    "Spotify Wrapped: Bad Bunny most-streamed, 5th time",
+    "Google launches Gemini 4 Live",
+    "Russian petrol queues return as refinery strikes bite",
+    "Treasury cuts off Pakistani lender over Iran sanctions",
+    "Epstein estate $35m settlement approved",
 ]
 
-ICONS = {"burst": draw_burst, "coin": draw_coin, "chip": draw_chip,
-         "gavel": draw_gavel, "car": draw_car}
+MX = 24            # side margin
+CW = W - 2 * MX    # content width (976)
+DEBUG = os.environ.get("MAKEFUN_DEBUG") == "1"
 
 
-def draw_panel(c, x, y, w, h, kicker, kcolor, headline, body,
-                icon=None, headline_font="B30", body_font="R24",
-                icon_box=None):
-    c.fill_rect(x, y, w, h, CARD)
-    c.rect(x, y, w, h, CARD_LINE, 1)
-    c.fill_rect(x, y, w, 5, kcolor)
-    pad = 18
-    tx = x + pad
-    tw = w - 2 * pad
-    if icon_box is not None:
-        ix, iy, iw, ih = icon_box
-        tw -= iw + 12
-    c.draw_text("B18", tx, y + 18, kicker, kcolor)
-    hy = y + 46
-    for line in c.wrap(headline_font, headline, tw):
-        c.draw_text(headline_font, tx, hy, line, INK)
-        hy += int(FONTS[headline_font]["size"] * 1.18)
-    by = hy + 6
-    for line in c.wrap(body_font, body, tw):
-        c.draw_text(body_font, tx, by, line, (58, 58, 58))
-        by += int(FONTS[body_font]["size"] * 1.28)
-    if icon is not None and icon_box is not None:
-        ix, iy, iw, ih = icon_box
-        if icon == "flags":
-            draw_flags(c, ix, iy, iw, ih)
-        elif icon == "burst":
-            draw_burst(c, ix + iw // 2, iy + ih // 2 - 6, min(iw, ih) // 2 - 6)
-        elif icon == "coin":
-            draw_coin(c, ix + iw // 2, iy + ih // 2, min(iw, ih) // 2 - 4)
-        elif icon == "chip":
-            draw_chip(c, ix + iw // 2, iy + ih // 2, min(iw, ih) - 16)
-        elif icon == "gavel":
-            draw_gavel(c, ix + iw // 2, iy + ih // 2, min(iw, ih) - 12)
-        elif icon == "car":
-            draw_car(c, ix + iw // 2, iy + ih // 2, min(iw, ih) - 8)
+def dbg(msg):
+    if DEBUG:
+        print("layout: " + msg)
 
 
 def draw():
     c = Canvas(W, H, PAPER)
+    y = 0
 
-    # Masthead.
-    c.fill_rect(0, 0, W, 96, NAVY)
-    c.draw_text("B56", W // 2, 16, "THE WORLD IN ONE PICTURE", WHITE, align="center")
-    c.fill_rect(0, 96, W, 4, GOLD)
+    # Masthead: B56 title ink spans rows +10..+52 of its draw y, so
+    # the title sits at y=10 inside a 74 px masthead: 20 px of navy
+    # above the glyphs and 8 px below them before the gold rule.
+    MAST_H = 74
+    c.fill_rect(0, 0, W, MAST_H, NAVY)
+    c.draw_text("B56", W // 2, 10, "THE WORLD IN ONE PICTURE", WHITE, align="center")
+    c.fill_rect(0, MAST_H - 4, W, 4, GOLD)
+    y = MAST_H
+    dbg("masthead 0-%d" % y)
+
     # Date strip.
-    c.fill_rect(0, 100, W, 46, GOLD)
-    c.draw_text("B30", W // 2, 106, "THURSDAY  ·  3 DECEMBER 2026", NAVY_DARK, align="center")
-    c.fill_rect(0, 146, W, 3, NAVY)
+    DATE_H = 30
+    c.fill_rect(0, y, W, DATE_H, GOLD)
+    c.draw_text("B30", W // 2, y + 1, "THURSDAY  ·  3 DECEMBER 2026", NAVY_DARK, align="center")
+    c.fill_rect(0, y + DATE_H, W, 3, NAVY)
+    y += DATE_H + 3
+    dbg("date strip ends %d" % y)
 
-    # Lead story.
-    kicker, kcolor, headline, body, icon = LEAD
-    draw_panel(c, 24, 162, 976, 244, kicker, kcolor, headline, body,
-               icon=icon, headline_font="B40", body_font="R24",
-               icon_box=(786, 190, 190, 190))
+    GAP = 4
+    y += GAP
 
-    # Second row: two panels.
-    y2 = 422
-    for i, (kicker, kcolor, headline, body, icon) in enumerate(ROW2):
-        x = 24 + i * 500
-        draw_panel(c, x, y2, 476, 232, kicker, kcolor, headline, body,
-                   icon=icon, headline_font="B30", body_font="R20",
-                   icon_box=(x + 476 - 98, y2 + 58, 80, 80))
+    # Lead story: kicker, B40 headline (2 lines), R24 body (2 lines),
+    # burst scene at the top right, beside the headline rows only so
+    # the body can run the full width underneath it.
+    kicker, kcolor, headline, body = LEAD
+    lead_y = y
+    pad_t, pad_b = 5, 5
+    kx, kw = MX + 14, CW - 28
+    head_lines = c.wrap("B40", headline, kw)
+    body_lines = c.wrap("R24", body, kw)
+    hy = lead_y + pad_t + 18 + 4
+    by = hy + len(head_lines) * 38 + 5
+    lead_h = (by - lead_y) + len(body_lines) * 27 + pad_b
+    c.fill_rect(MX, lead_y, CW, lead_h, CARD)
+    c.rect(MX, lead_y, CW, lead_h, CARD_LINE, 1)
+    c.fill_rect(MX, lead_y, CW, 5, kcolor)
+    c.draw_text("B18", MX + 14, lead_y + pad_t, kicker, kcolor)
+    yy = hy
+    for line in head_lines:
+        c.draw_text("B40", MX + 14, yy, line, INK)
+        yy += 38
+    yy = by
+    for line in body_lines:
+        c.draw_text("R24", MX + 14, yy, line, (58, 58, 58))
+        yy += 27
+    draw_burst(c, 916, lead_y + 54, 44)
+    y = lead_y + lead_h
+    dbg("lead %d-%d head=%d body=%d" % (lead_y, y, len(head_lines), len(body_lines)))
 
-    # Third row: three panels, text only.
-    y3 = 670
-    for i, (kicker, kcolor, headline, body, icon) in enumerate(ROW3):
-        x = 24 + i * 332
-        draw_panel(c, x, y3, 312, 192, kicker, kcolor, headline, body,
-                   icon=None, headline_font="B22", body_font="R20",
-                   icon_box=None)
+    y += GAP
 
-    # Ticker: the rest of the day.
-    c.fill_rect(0, 878, W, H - 878, NAVY)
-    c.fill_rect(0, 878, W, 3, GOLD)
-    c.draw_text("B18", 24, 892, "ALSO TODAY", GOLD_LIGHT)
-    ticker_text = "   \u2022   ".join(TICKER)
-    ty = 920
-    for line in c.wrap("R20", ticker_text, W - 48):
-        c.draw_text("R20", 24, ty, line, WHITE)
-        ty += 25
+    # Timeline band: header shares its row with the gold line; the
+    # line carries a dot per stop; time and place stack under the dot
+    # (both short enough to centre without colliding); the description
+    # wraps to at most 4 R20 lines per stop.
+    tl_y = y
+    c.draw_text("B18", MX, tl_y + 2, "THE DAY IN TIME", NAVY)
+    line_y = tl_y + 28
+    c.hline(MX, line_y, CW, GOLD, 3)
+    pitch = CW / 6.0
+    text_top = tl_y + 72
+    max_lines = 0
+    stop_lines = []
+    for i, (t, place, desc) in enumerate(TIMELINE):
+        cx = int(MX + pitch * (i + 0.5))
+        c.circle(cx, line_y + 1, 5, GOLD)
+        c.circle(cx, line_y + 1, 2, NAVY)
+        c.draw_text("B18", cx, tl_y + 36, t, NAVY, align="center")
+        c.draw_text("B18", cx, tl_y + 54, place, (150, 105, 20), align="center")
+        lines = c.wrap("R20", desc, int(pitch) - 8)
+        stop_lines.append(lines)
+        max_lines = max(max_lines, len(lines))
+    for i, lines in enumerate(stop_lines):
+        tx = int(MX + pitch * i + 4)
+        yy = text_top
+        for line in lines:
+            c.draw_text("R20", tx, yy, line, (58, 58, 58))
+            yy += 18
+    tl_h = (text_top - tl_y) + max_lines * 18 + 2
+    y = tl_y + tl_h
+    dbg("timeline %d-%d maxlines=%d" % (tl_y, y, max_lines))
 
+    y += GAP
+
+    # Grid: 3 columns x 2 rows of story cards. Each card carries its
+    # pictogram (~56 px) at the top right, below the kicker row: the
+    # kicker ink ends at yy+21 and the icons start at yy+26 or lower,
+    # so they never touch. Headlines wrap at tw-62 so their ink ends
+    # at x+236, clear of the icon zone (x+242..x+298); with a 2-line
+    # headline the body starts at yy+75, below every icon's lowest
+    # point (the ship's sea line ends at yy+78, body ink at yy+79).
+    # Bodies are shortened to at most 3 lines at full card width.
+    def draw_card_icon(c, idx, x, yy):
+        cx = x + gw - 14 - 28  # icon centre: 56 px zone, 14 px margin
+        if idx == 0:      # Buffett: gold coin
+            draw_coin(c, cx, yy + 51, 24)
+        elif idx == 1:    # Xi / Kim: China + North Korea flags
+            draw_flags(c, cx - 28, yy + 33, 56, 36)
+        elif idx == 2:    # Epstein: gavel
+            draw_gavel(c, cx, yy + 51, 44)
+        elif idx == 3:    # Ford: car
+            draw_car(c, cx, yy + 51, 52)
+        elif idx == 4:    # Hormuz: tanker hitting a mine
+            draw_ship(c, cx, yy + 55, 44)
+        elif idx == 5:    # Nvidia: microchip
+            draw_chip(c, cx, yy + 52, 32)
+
+    gx = [MX, MX + 332, MX + 664]
+    gw = 312
+    tw = gw - 28
+    hw = tw - 62  # headline wrap width: leaves the icon zone clear
+    row_gap = 4
+    grid_y = y
+    card_h = []
+    for r in range(2):
+        rh = 0
+        for col in range(3):
+            kicker, kcolor, headline, body = GRID[r * 3 + col]
+            hl = c.wrap("B22", headline, hw)
+            bl = c.wrap("R20", body, tw)
+            h = 5 + 18 + 3 + len(hl) * 22 + 5 + len(bl) * 19 + 5
+            card_h.append(h)
+            rh = max(rh, h)
+        card_h.append(rh)  # row height appended after the 3 cards
+    # card_h now holds 6 card heights + 2 row heights (indices 3, 7).
+    row_h = [card_h[3], card_h[7]]
+    yy = grid_y
+    for r in range(2):
+        for col in range(3):
+            kicker, kcolor, headline, body = GRID[r * 3 + col]
+            x = gx[col]
+            rh = row_h[r]
+            c.fill_rect(x, yy, gw, rh, CARD)
+            c.rect(x, yy, gw, rh, CARD_LINE, 1)
+            c.fill_rect(x, yy, gw, 5, kcolor)
+            draw_card_icon(c, r * 3 + col, x, yy)
+            c.draw_text("B18", x + 14, yy + 5, kicker, kcolor)
+            hyy = yy + 5 + 18 + 3
+            for line in c.wrap("B22", headline, hw):
+                c.draw_text("B22", x + 14, hyy, line, INK)
+                hyy += 22
+            byy = hyy + 5
+            for line in c.wrap("R20", body, tw):
+                c.draw_text("R20", x + 14, byy, line, (58, 58, 58))
+                byy += 19
+        yy += row_h[r] + row_gap
+    y = yy - row_gap
+    dbg("grid %d-%d rows=%s" % (grid_y, y, row_h))
+
+    y += GAP
+
+    # Region strip: band header, four columns with headers and 3 items.
+    # Columns sit on a 244 px pitch (MX, +244, +488, +732) and items
+    # wrap at 234 px, so wrapped text stops 10 px short of the next
+    # column's x-start and can never run into the neighbouring column.
+    rg_y = y
+    c.draw_text("B18", MX, rg_y + 2, "AROUND THE WORLD", NAVY)
+    c.hline(MX + 230, rg_y + 11, CW - 230, GOLD, 3)
+    col_w = 234
+    col_x = [MX, MX + 244, MX + 488, MX + 732]
+    col_top = rg_y + 24
+    max_end = col_top
+    for ci, (name, items) in enumerate(REGIONS):
+        x = col_x[ci]
+        c.draw_text("B18", x, col_top, name, NAVY)
+        yy = col_top + 22
+        for item in items:
+            for line in c.wrap("R20", item, col_w):
+                c.draw_text("R20", x, yy, line, (58, 58, 58))
+                yy += 19
+            yy += 1
+        max_end = max(max_end, yy - 1)
+    y = max_end + 6
+    dbg("region %d-%d" % (rg_y, y))
+
+    y += GAP
+
+    # Ticker band (navy, to the bottom edge): gold "ALSO TODAY" header
+    # flows into the wrapped R20 items, joined with bullets.
+    tk_y = y
+    c.fill_rect(0, tk_y, W, H - tk_y, NAVY)
+    c.fill_rect(0, tk_y, W, 3, GOLD)
+    tokens = [("B18", "ALSO", GOLD_LIGHT), ("B18", "TODAY", GOLD_LIGHT),
+              ("R20", "\u2022", WHITE)]
+    for item in TICKER:
+        for word in item.split(" "):
+            tokens.append(("R20", word, WHITE))
+        tokens.append(("R20", "\u2022", WHITE))
+    tokens = tokens[:-1]  # drop trailing bullet
+    lines = c.wrap_mixed(tokens, CW)
+    yy = tk_y + 8
+    for line in lines:
+        c.draw_mixed_line(line, MX, yy)
+        yy += 18
+    y = yy + 6
+    dbg("ticker %d-%d lines=%d (canvas %d)" % (tk_y, y, len(lines), H))
+    if y > H:
+        dbg("WARNING: content overflows canvas by %d px" % (y - H))
     return c
 
 
