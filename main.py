@@ -247,6 +247,18 @@ def draw_coin(c, cx, cy, r):
     c.draw_text("B40", cx - 1, cy - 26, "$", (120, 84, 16), align="center")
 
 
+def draw_star(c, cx, cy, r, color):
+    """A five-point star polygon."""
+    import math
+    pts = []
+    for i in range(10):
+        ang = -math.pi / 2 + math.pi * i / 5
+        rad = r if i % 2 == 0 else r * 0.42
+        pts.append((int(cx + rad * math.cos(ang)),
+                    int(cy + rad * math.sin(ang))))
+    c.polygon(pts, color)
+
+
 def draw_flags(c, x, y, w, h):
     """Two small flags on poles: China and North Korea."""
     pole_w = w // 2
@@ -255,16 +267,20 @@ def draw_flags(c, x, y, w, h):
     c.circle(x + 12, y + 12, 5, GOLD_LIGHT)
     for sx, sy in ((28, 6), (34, 12), (34, 20), (28, 25)):
         c.circle(x + sx, y + sy, 2, GOLD_LIGHT)
-    # North Korea: blue-white-red-white-blue stripes, red star disc
+    # North Korea: blue-white-red-white-blue stripes; the red band is
+    # wide and carries a white disc with a red star.
     fx = x + pole_w
     fw = w - pole_w
-    c.fill_rect(fx, y, fw, h // 5, (0, 60, 140))
-    c.fill_rect(fx, y + h // 5, fw, h // 5, WHITE)
-    c.fill_rect(fx, y + 2 * h // 5, fw, h // 5, RED)
-    c.fill_rect(fx, y + 3 * h // 5, fw, h // 5, WHITE)
-    c.fill_rect(fx, y + 4 * h // 5, fw, h // 5, (0, 60, 140))
-    c.circle(fx + fw // 2, y + h // 2, 10, WHITE)
-    c.circle(fx + fw // 2, y + h // 2, 7, RED)
+    bh = int(h * 0.18)
+    wh = int(h * 0.07)
+    rh = h - 2 * bh - 2 * wh
+    c.fill_rect(fx, y, fw, bh, (0, 60, 140))
+    c.fill_rect(fx, y + bh, fw, wh, WHITE)
+    c.fill_rect(fx, y + bh + wh, fw, rh, RED)
+    c.fill_rect(fx, y + bh + wh + rh, fw, wh, WHITE)
+    c.fill_rect(fx, y + bh + 2 * wh + rh, fw, bh, (0, 60, 140))
+    c.circle(fx + fw // 2, y + h // 2, 11, WHITE)
+    draw_star(c, fx + fw // 2, y + h // 2, 8, RED)
     # poles
     c.vline(x - 3, y - 6, h + 12, (90, 70, 40), 3)
     c.vline(fx - 3, y - 6, h + 12, (90, 70, 40), 3)
@@ -342,7 +358,7 @@ ROW3 = [
      "NVIDIA GRILLED ON CHINA CHIPS",
      "CEO Jensen Huang faces Congress over AI chips reaching China.",
      "chip"),
-    ("UNITED STATES  ·  CONGRESS", GREEN,
+    ("U.S.  ·  CONGRESS", GREEN,
      "EPSTEIN FILES BILL PASSES SENATE",
      "States and victims may sue for the files; the bill now goes "
      "to Trump.",
